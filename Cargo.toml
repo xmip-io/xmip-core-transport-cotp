@@ -3,7 +3,7 @@ name = "xmip-core-transport-cotp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-cotp"
+repository = "https://github.com/xmip-io/xmip-core-transport-cotp"
 description = "COTP transport: ISO transport class 0 over TCP, RFC 1006 — TPKT framing, connect request and confirm with TSAPs, data TPDUs segmented and reassembled — the carrier S7 and other ISO-on-TCP protocols ride on. A xmip-core-transport technology."
 publish.workspace = true
 
