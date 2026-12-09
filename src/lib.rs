@@ -78,7 +78,7 @@ pub const AT_MOST_ONCE: &str = "COTP class 0 acknowledges no data: the caller's 
                                 connection without waiting for an answer";
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct CotpTransport {
     bind: String,
     local_tsap: Vec<u8>,
@@ -267,7 +267,7 @@ impl Configured for CotpTransport {
         self
     }
 
-    /// Each callers turn on a Receive Location counted on clock.
+    /// Each caller's turn on a Receive Location counted on clock.
     fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
         self.receiving = self.receiving.timed_by(clock);
         self
@@ -520,6 +520,11 @@ mod tests {
             // rather than a reset from closing on unread bytes.
             let (mut stream, _) = listener.accept().expect("accept");
             let mut cr = [0u8; 64];
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the CR is read only so the banner is not met with a reset; what it \
+                          held, or a failure to read it, is not what this test checks"
+            )]
             let _ = std::io::Read::read(&mut stream, &mut cr);
             std::io::Write::write_all(&mut stream, b"220 mail.example ESMTP\r\n").expect("w");
             std::thread::sleep(Duration::from_millis(200));

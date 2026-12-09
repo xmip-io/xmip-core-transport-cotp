@@ -22,6 +22,7 @@ use crate::AT_MOST_ONCE;
 use crate::connection::Connection;
 
 /// One caller's connection, confirmed on its first turn.
+#[derive(Debug)]
 pub struct Caller {
     connection: Connection,
     confirmed: bool,

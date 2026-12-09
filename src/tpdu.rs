@@ -57,8 +57,11 @@ pub fn size_of(code: u8) -> usize {
 }
 
 /// `tpdu` as bytes on the wire.
-#[must_use]
-pub fn encode(tpdu: &Tpdu) -> Vec<u8> {
+///
+/// # Errors
+/// A connect TPDU whose TSAP is over what its parameter's length byte
+/// counts, or whose header is over what its length indicator counts.
+pub fn encode(tpdu: &Tpdu) -> Result<Vec<u8>> {
     match tpdu {
         Tpdu::ConnectRequest(connect) => encode_connect(CR, connect),
         Tpdu::ConnectConfirm(connect) => encode_connect(CC, connect),
@@ -66,13 +69,13 @@ pub fn encode(tpdu: &Tpdu) -> Vec<u8> {
             let mut out = Vec::with_capacity(3 + payload.len());
             out.extend_from_slice(&[2, DT, if *last { 0x80 } else { 0x00 }]);
             out.extend_from_slice(payload);
-            out
+            Ok(out)
         }
-        Tpdu::Disconnect { reason } => vec![6, DR, 0, 0, 0, 0, *reason],
+        Tpdu::Disconnect { reason } => Ok(vec![6, DR, 0, 0, 0, 0, *reason]),
     }
 }
 
-fn encode_connect(code: u8, connect: &Connect) -> Vec<u8> {
+fn encode_connect(code: u8, connect: &Connect) -> Result<Vec<u8>> {
     let mut out = vec![0, code];
     out.extend_from_slice(&connect.dst_ref.to_be_bytes());
     out.extend_from_slice(&connect.src_ref.to_be_bytes());
@@ -82,13 +85,16 @@ fn encode_connect(code: u8, connect: &Connect) -> Vec<u8> {
         (PARAM_SRC_TSAP, &connect.src_tsap),
         (PARAM_DST_TSAP, &connect.dst_tsap),
     ] {
-        let tsap = &tsap[..tsap.len().min(usize::from(u8::MAX))];
+        let length = u8::try_from(tsap.len())
+            .map_err(|_| protocol_error("a TSAP over the 255 bytes its parameter counts"))?;
         out.push(param);
-        out.push(u8::try_from(tsap.len()).unwrap_or(u8::MAX));
+        out.push(length);
         out.extend_from_slice(tsap);
     }
-    out[0] = u8::try_from(out.len() - 1).unwrap_or(u8::MAX);
-    out
+    out[0] = u8::try_from(out.len() - 1).map_err(|_| {
+        protocol_error("a connect TPDU over the 255 bytes its length indicator counts")
+    })?;
+    Ok(out)
 }
 
 /// Read one TPDU.
@@ -193,9 +199,10 @@ mod tests {
             },
             Tpdu::Disconnect { reason: 0x80 },
         ] {
-            assert_eq!(decode(&encode(&tpdu)).expect("decode"), tpdu);
+            let bytes = encode(&tpdu).expect("encode");
+            assert_eq!(decode(&bytes).expect("decode"), tpdu);
         }
-        let cr = encode(&Tpdu::ConnectRequest(connect()));
+        let cr = encode(&Tpdu::ConnectRequest(connect())).expect("encode");
         assert_eq!(&cr[..7], &[17, 0xE0, 0, 0, 0, 1, 0]);
         assert_eq!(&cr[7..], &[0xC0, 1, 10, 0xC1, 2, 1, 0, 0xC2, 2, 1, 2]);
         assert_eq!(size_of(10), 1024);
@@ -218,5 +225,31 @@ mod tests {
             "runs off"
         );
         assert!(!decode(&[3, 0xE0, 0, 0]).expect_err("short").retryable);
+    }
+
+    #[test]
+    fn a_tsap_or_a_header_over_what_its_length_counts_is_refused_not_cut() {
+        // Until 2026-12-09 a TSAP over 255 bytes was cut to 255, and a
+        // header over 255 said 255 while it held more.
+        let long = Connect {
+            src_tsap: vec![1; 256],
+            ..connect()
+        };
+        assert!(encode(&Tpdu::ConnectRequest(long)).is_err(), "a TSAP");
+        let both = Connect {
+            src_tsap: vec![1; 200],
+            dst_tsap: vec![2; 200],
+            ..connect()
+        };
+        let refused = encode(&Tpdu::ConnectConfirm(both)).expect_err("a header");
+        assert!(!refused.retryable);
+        let brim = Connect {
+            src_tsap: vec![1; 121],
+            dst_tsap: vec![2; 121],
+            ..connect()
+        };
+        let cc = encode(&Tpdu::ConnectConfirm(brim.clone())).expect("at the brim");
+        assert_eq!(cc[0], 255);
+        assert_eq!(decode(&cc).expect("decode"), Tpdu::ConnectConfirm(brim));
     }
 }

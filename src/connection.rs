@@ -22,6 +22,7 @@ use crate::tpkt;
 
 /// A connected pair of TSAPs and what they agreed on: read within each turn
 /// where a Receive Location serves it, as its socket says where none does.
+#[derive(Debug)]
 pub struct Connection {
     reader: BufReader<Within>,
     writer: TcpStream,
@@ -257,7 +258,7 @@ impl Connection {
     }
 
     fn write(&mut self, tpdu: &Tpdu) -> Result<()> {
-        tpkt::write_frame(&mut self.writer, &tpdu::encode(tpdu))
+        tpkt::write_frame(&mut self.writer, &tpdu::encode(tpdu)?)
     }
 
     fn read(&mut self) -> Result<Option<Tpdu>> {
