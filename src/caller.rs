@@ -65,7 +65,7 @@ impl Caller {
             message,
             Acknowledgement::at_most_once(AT_MOST_ONCE),
         )
-        .from_peer(self.connection.peer());
+        .observing_peer(self.connection.peer());
         Ok(Turn::Taken(arrived))
     }
 }

@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads COTP a Party sent: a length or offset that does not fit is refused, never \
+                  a panic; the tests index bytes they wrote themselves"
+    )
+)]
 
 //! Streams that arrive over ISO transport on TCP. One COTP message — a run
 //! of DT TPDUs up to the one with EOT set — is one Stream.
@@ -43,6 +52,8 @@ pub mod tpdu;
 pub mod tpkt;
 
 #[cfg(feature = "default")]
+use std::borrow::Cow;
+#[cfg(feature = "default")]
 use std::net::TcpListener;
 #[cfg(feature = "default")]
 use std::time::Duration;
@@ -76,6 +87,10 @@ use xcore::settings::{Read, Settings};
 #[cfg(feature = "default")]
 pub const AT_MOST_ONCE: &str = "COTP class 0 acknowledges no data: the caller's DR ends the \
                                 connection without waiting for an answer";
+
+/// Where a call goes: the address, then the TSAPs it is made from and to.
+#[cfg(feature = "default")]
+pub type Call<'a> = (&'a str, Cow<'a, [u8]>, Cow<'a, [u8]>);
 
 #[cfg(feature = "default")]
 #[derive(Clone, Debug)]
@@ -153,30 +168,31 @@ impl CotpTransport {
     }
 
     /// `cotp://host:102?src-tsap=..&dst-tsap=..` or `host:port` as the
-    /// address and the TSAPs to call between.
+    /// address and the TSAPs to call between, the configured TSAPs lent
+    /// where the query names none.
     ///
     /// # Errors
     /// A TSAP in the query that is not hex.
-    pub fn resolve(&self, target: &str) -> Result<(String, Vec<u8>, Vec<u8>)> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the codec's error names the digit; this one names the TSAP and its text"
+    )]
+    pub fn resolve<'a>(&'a self, target: &'a str) -> Result<Call<'a>> {
+        let mut local = Cow::Borrowed(self.local_tsap.as_slice());
+        let mut remote = Cow::Borrowed(self.remote_tsap.as_slice());
         let Some(named) = Target::under(Self::SCHEMES, target) else {
-            return Ok((
-                target.to_string(),
-                self.local_tsap.clone(),
-                self.remote_tsap.clone(),
-            ));
+            return Ok((target, local, remote));
         };
-        let mut local = self.local_tsap.clone();
-        let mut remote = self.remote_tsap.clone();
         for (key, value) in named.query() {
             let tsap = codec::hex::decode(&value)
                 .map_err(|_| protocol_error(format!("{value:?} is not a TSAP in hex")))?;
             match key.as_str() {
-                "src-tsap" => local = tsap,
-                "dst-tsap" => remote = tsap,
+                "src-tsap" => local = Cow::Owned(tsap),
+                "dst-tsap" => remote = Cow::Owned(tsap),
                 _ => {}
             }
         }
-        Ok((named.authority().to_string(), local, remote))
+        Ok((named.authority(), local, remote))
     }
 }
 
@@ -227,7 +243,7 @@ impl Transport for CotpTransport {
         let bytes: &[u8] = &outgoing.gather()?;
         let (address, local, remote) = self.resolve(target)?;
         let mut connection =
-            Connection::connect(&address, &local, &remote, self.size_code, self.timeout)?;
+            Connection::connect(address, &local, &remote, self.size_code, self.timeout)?;
         connection.send_data(bytes)?;
         connection.disconnect()
     }
@@ -242,6 +258,11 @@ impl Configured for CotpTransport {
         Some(&mut self.timeout)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a TryFromIntError says only that the code did not fit, which the message says; \
+                  the codec's error names the digit, this one the setting and its text"
+    )]
     fn configured(address: &str, settings: &Read) -> Result<Self> {
         let size_code = u8::try_from(settings.integer("tpdu_size_code"))
             .map_err(|_| protocol_error("a TPDU size code out of range"))?;
@@ -255,9 +276,12 @@ impl Configured for CotpTransport {
                 })
                 .transpose()
         };
-        let local = tsap("src_tsap")?.unwrap_or_else(|| transport.local_tsap.clone());
-        let remote = tsap("dst_tsap")?.unwrap_or_else(|| transport.remote_tsap.clone());
-        transport = transport.with_tsaps(local, remote);
+        if let Some(local) = tsap("src_tsap")? {
+            transport.local_tsap = local;
+        }
+        if let Some(remote) = tsap("dst_tsap")? {
+            transport.remote_tsap = remote;
+        }
         Ok(transport)
     }
 
@@ -300,7 +324,7 @@ impl Accepting for CotpTransport {
         // See the DR that follows, so the goodbye is read rather than met
         // with a closed socket.
         connection.next_data()?;
-        Ok(Taken::new(connection.origin(), message).from_peer(connection.peer()))
+        Ok(Taken::new(connection.origin(), message).observing_peer(connection.peer()))
     }
 }
 
@@ -325,6 +349,8 @@ impl Loopback for CotpTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use transport::payload::edge_payloads;
     use xcore::settings::{Applies, Given};
@@ -387,9 +413,9 @@ mod tests {
     #[test]
     fn the_loopback_returns_the_edge_payloads_whole() {
         let transport = CotpTransport::loopback();
-        assert!(transport.ceiling().is_none());
+        assert_matches!(transport.ceiling(), None);
         for (name, bytes) in edge_payloads() {
-            assert!(transport.refuses(&bytes).is_none(), "{name}");
+            assert_matches!(transport.refuses(&bytes), None, "{name}");
             let arrived = transport
                 .round(&bytes)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -413,7 +439,7 @@ mod tests {
             connection.next_data().expect("first"),
             Some(vec![0u8; 2000])
         );
-        assert!(connection.next_data().expect("dr").is_none());
+        assert_matches!(connection.next_data().expect("dr"), None);
         let mut connection = far_end.accept_one(&listener).expect("second");
         assert!(
             connection
@@ -482,8 +508,7 @@ mod tests {
         // A TPKT header promising twenty octets, and three of them.
         let half = [3, 0, 0, 20, 15, 0xE0, 0];
         std::io::Write::write_all(&mut stopped, &half).expect("half a CR");
-        let at = address.clone();
-        let sender = std::thread::spawn(move || node().send(&at, b"after"));
+        let sender = std::thread::spawn(move || node().send(&address, b"after"));
         let began = std::time::Instant::now();
         let arrived = receiver.receive().expect("the next caller");
         let took = began.elapsed();
@@ -504,15 +529,16 @@ mod tests {
 
     #[test]
     fn a_target_resolves_and_what_is_not_cotp_is_refused() {
-        let (address, local, remote) = node()
+        let near = node();
+        let (address, local, remote) = near
             .resolve("cotp://plc:102?src-tsap=0100&dst-tsap=0201")
             .expect("resolved");
-        assert_eq!(
-            (address.as_str(), local, remote),
-            ("plc:102", vec![1, 0], vec![2, 1])
-        );
-        assert_eq!(node().resolve("plc:102").expect("bare").0, "plc:102");
-        assert!(node().resolve("cotp://plc?dst-tsap=zz").is_err());
+        assert_eq!(address, "plc:102");
+        assert_eq!((local, remote), (vec![1, 0].into(), vec![2, 1].into()));
+        let (address, local, _) = near.resolve("plc:102").expect("bare");
+        assert_eq!(address, "plc:102");
+        assert_matches!(local, Cow::Borrowed([1, 0]), "the configured TSAP, lent");
+        assert_matches!(node().resolve("cotp://plc?dst-tsap=zz"), Err(_));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("address").to_string();
         let far_end = std::thread::spawn(move || {

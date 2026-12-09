@@ -33,6 +33,10 @@ pub struct Connection {
     /// of two of its bytes.
     size_code: u8,
     tpdu_size: usize,
+    /// The TPDU last read, its buffer kept for the next.
+    read: Vec<u8>,
+    /// The frame last written, its buffer kept for the next.
+    written: Vec<u8>,
 }
 
 impl Connection {
@@ -62,15 +66,17 @@ impl Connection {
             remote_tsap: remote_tsap.to_vec(),
             size_code,
             tpdu_size: tpdu::size_of(size_code),
+            read: Vec::new(),
+            written: Vec::new(),
         };
         connection.write(&Tpdu::ConnectRequest(Connect {
             src_ref: 1,
             dst_ref: 0,
             size_code,
-            src_tsap: local_tsap.to_vec(),
-            dst_tsap: remote_tsap.to_vec(),
+            src_tsap: local_tsap,
+            dst_tsap: remote_tsap,
         }))?;
-        match connection.read()? {
+        match read_tpdu(&mut connection.reader, &mut connection.read)? {
             Some(Tpdu::ConnectConfirm(confirm)) => {
                 connection.tpdu_size = tpdu::size_of(confirm.size_code.min(size_code));
             }
@@ -118,6 +124,8 @@ impl Connection {
             remote_tsap: Vec::new(),
             size_code,
             tpdu_size: tpdu::size_of(size_code),
+            read: Vec::new(),
+            written: Vec::new(),
         })
     }
 
@@ -129,28 +137,30 @@ impl Connection {
     /// Where the connection broke, or the caller did not open with CR: it is
     /// answered with DR.
     pub fn confirm(&mut self) -> Result<bool> {
-        let request = match self.read()? {
+        let request = match read_tpdu(&mut self.reader, &mut self.read)? {
             Some(Tpdu::ConnectRequest(request)) => request,
             None => return Ok(false),
             Some(_) => {
                 // What the caller sent after its first TPDU is unread, and
                 // a bare drop would reset the DR away.
-                self.write(&Tpdu::Disconnect { reason: 0x80 })?;
+                let refusal = Tpdu::Disconnect { reason: 0x80 };
+                write_tpdu(&mut self.writer, &mut self.written, &refusal)?;
                 socket::finish(&self.writer)?;
                 return Err(protocol_error("the caller did not open with CR"));
             }
         };
         let size_code = request.size_code.min(self.size_code);
         self.tpdu_size = tpdu::size_of(size_code);
-        self.remote_tsap.clone_from(&request.src_tsap);
-        self.local_tsap.clone_from(&request.dst_tsap);
-        self.write(&Tpdu::ConnectConfirm(Connect {
+        request.src_tsap.clone_into(&mut self.remote_tsap);
+        request.dst_tsap.clone_into(&mut self.local_tsap);
+        let confirm = Tpdu::ConnectConfirm(Connect {
             src_ref: 2,
             dst_ref: request.src_ref,
             size_code,
             src_tsap: request.dst_tsap,
             dst_tsap: request.src_tsap,
-        }))?;
+        });
+        write_tpdu(&mut self.writer, &mut self.written, &confirm)?;
         Ok(true)
     }
 
@@ -209,18 +219,22 @@ impl Connection {
     /// # Errors
     /// Where the peer went away.
     pub fn send_data(&mut self, bytes: &[u8]) -> Result<()> {
-        let segment = self.tpdu_size - 3;
+        let segment = self
+            .tpdu_size
+            .checked_sub(tpdu::DT_HEADER)
+            .filter(|&segment| segment > 0)
+            .ok_or_else(|| protocol_error("a TPDU size that holds no data"))?;
         let mut chunks = bytes.chunks(segment).peekable();
         if chunks.peek().is_none() {
             return self.write(&Tpdu::Data {
                 last: true,
-                payload: Vec::new(),
+                payload: &[],
             });
         }
         while let Some(chunk) = chunks.next() {
             self.write(&Tpdu::Data {
                 last: chunks.peek().is_none(),
-                payload: chunk.to_vec(),
+                payload: chunk,
             })?;
         }
         Ok(())
@@ -236,7 +250,7 @@ impl Connection {
         loop {
             match self.read()? {
                 Some(Tpdu::Data { last, payload }) => {
-                    message.extend_from_slice(&payload);
+                    message.extend_from_slice(payload);
                     if last {
                         return Ok(Some(message));
                     }
@@ -257,15 +271,32 @@ impl Connection {
         self.write(&Tpdu::Disconnect { reason: 0 })
     }
 
-    fn write(&mut self, tpdu: &Tpdu) -> Result<()> {
-        tpkt::write_frame(&mut self.writer, &tpdu::encode(tpdu)?)
+    fn write(&mut self, tpdu: &Tpdu<'_>) -> Result<()> {
+        write_tpdu(&mut self.writer, &mut self.written, tpdu)
     }
 
-    fn read(&mut self) -> Result<Option<Tpdu>> {
-        match tpkt::read_frame(&mut self.reader)? {
-            Some(frame) => tpdu::decode(&frame).map(Some),
-            None => Ok(None),
-        }
+    fn read(&mut self) -> Result<Option<Tpdu<'_>>> {
+        read_tpdu(&mut self.reader, &mut self.read)
+    }
+}
+
+/// Write `tpdu` as one frame, built in `frame`, the buffer kept for it.
+fn write_tpdu(writer: &mut TcpStream, frame: &mut Vec<u8>, tpdu: &Tpdu<'_>) -> Result<()> {
+    tpkt::begin(frame);
+    tpdu::encode(tpdu, frame)?;
+    tpkt::send(writer, frame)
+}
+
+/// The next TPDU, read into `frame`, the buffer kept for it, and borrowing
+/// from it; `None` where the peer closed between frames.
+fn read_tpdu<'a>(
+    reader: &mut BufReader<Within>,
+    frame: &'a mut Vec<u8>,
+) -> Result<Option<Tpdu<'a>>> {
+    if tpkt::read_frame(reader, frame)? {
+        tpdu::decode(frame).map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -280,6 +311,8 @@ impl Pooled for Connection {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     #[test]
@@ -308,7 +341,7 @@ mod tests {
         );
         assert_eq!(connection.next_data().expect("long"), Some(long));
         assert_eq!(connection.next_data().expect("empty"), Some(Vec::new()));
-        assert!(connection.next_data().expect("dr").is_none());
+        assert_matches!(connection.next_data().expect("dr"), None);
         caller.join().expect("thread");
     }
 
@@ -323,7 +356,9 @@ mod tests {
         let mut head = Vec::new();
         tpkt::write_frame(&mut head, &[2, 0xF0, 0x80, b'x']).expect("dt");
         let answer = transport::unread::answered_over_unread(&address, &head, 0, |stream| {
-            tpkt::read_frame(&mut BufReader::new(stream))
+            let mut tpdu = Vec::new();
+            tpkt::read_frame(&mut BufReader::new(stream), &mut tpdu)
+                .map(|read| read.then_some(tpdu))
         });
         let answer = answer.expect("the DR").expect("a frame");
         assert_eq!(answer[1], 0x80, "answered with DR");
