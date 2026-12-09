@@ -79,7 +79,7 @@ use transport::serving::Serving;
 #[cfg(feature = "default")]
 use transport::socket;
 #[cfg(feature = "default")]
-use transport::{Arrived, Configured, Directions, Taken, Transport};
+use transport::{Arrived, Configured, Directions, Taken, Transport, configured::Keeping};
 #[cfg(feature = "default")]
 use xcore::settings::{Read, Settings};
 
@@ -285,23 +285,13 @@ impl Configured for CotpTransport {
         Ok(transport)
     }
 
-    /// Each caller's turn on a Receive Location taking at most `turn`.
-    fn turning_within(mut self, turn: Duration) -> Self {
-        self.receiving = self.receiving.turning_within(turn);
-        self
-    }
-
-    /// Each caller's turn on a Receive Location counted on clock.
-    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
-        self.receiving = self.receiving.timed_by(clock);
-        self
-    }
-
     /// The listener every receive takes from, bound where a Receive
-    /// Location listens.
-    fn listening(&self) -> Result<Option<&str>> {
-        self.receiving.bound(|| self.bind()).map(Some)
-    }
+    /// Location listens, and each caller's turn on it.
+    const KEPT: Option<Keeping<Self>> = Some(Keeping {
+        kept: |me| &me.receiving,
+        kept_mut: |me| &mut me.receiving,
+        bind: Self::bind,
+    });
 }
 
 #[cfg(feature = "default")]
