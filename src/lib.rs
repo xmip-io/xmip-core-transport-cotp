@@ -327,7 +327,7 @@ impl Loopback for CotpTransport {
 mod tests {
     use super::*;
     use transport::payload::edge_payloads;
-    use xcore::settings::{Applies, Given};
+    use xcore::settings::{Applies, Given, given};
 
     #[test]
     fn every_receive_takes_from_the_listener_the_first_bound() {
@@ -341,9 +341,9 @@ mod tests {
 
     #[test]
     fn cotp_declares_its_settings_and_reads_through_them() {
-        assert_eq!(CotpTransport::SETTINGS.problems(), Vec::<String>::new());
+        CotpTransport::SETTINGS.assert_sound();
         let given = [
-            ("dst_tsap".to_string(), Given::Text("0301".to_string())),
+            given("dst_tsap", "0301"),
             ("tpdu_size_code".to_string(), Given::Integer(9)),
         ];
         let built = CotpTransport::open("0.0.0.0:102", Applies::Send, &given).expect("built");
