@@ -22,6 +22,7 @@ use crate::AT_MOST_ONCE;
 use crate::connection::Connection;
 
 /// One caller's connection, confirmed on its first turn.
+#[derive(Debug)]
 pub struct Caller {
     connection: Connection,
     confirmed: bool,
@@ -64,7 +65,7 @@ impl Caller {
             message,
             Acknowledgement::at_most_once(AT_MOST_ONCE),
         )
-        .from_peer(self.connection.peer());
+        .observing_peer(self.connection.peer());
         Ok(Turn::Taken(arrived))
     }
 }
