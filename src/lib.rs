@@ -69,7 +69,7 @@ pub use tpdu::{Connect, Tpdu};
 #[cfg(feature = "default")]
 use transport::ArrivalIdentity;
 #[cfg(feature = "default")]
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 #[cfg(feature = "default")]
 use transport::listening::{Accepting, Listening};
 #[cfg(feature = "default")]
@@ -260,12 +260,13 @@ impl Configured for CotpTransport {
 
     #[expect(
         clippy::map_err_ignore,
-        reason = "a TryFromIntError says only that the code did not fit, which the message says; \
-                  the codec's error names the digit, this one the setting and its text"
+        reason = "the codec's error names the digit, this one the setting and its text"
     )]
     fn configured(address: &str, settings: &Read) -> Result<Self> {
-        let size_code = u8::try_from(settings.integer("tpdu_size_code"))
-            .map_err(|_| protocol_error("a TPDU size code out of range"))?;
+        let size_code: u8 = fitting(
+            settings.integer("tpdu_size_code"),
+            "a TPDU size code out of range",
+        )?;
         let mut transport = Self::new(address).with_tpdu_size_code(size_code);
         let tsap = |name: &str| -> Result<Option<Vec<u8>>> {
             settings

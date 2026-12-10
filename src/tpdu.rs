@@ -7,7 +7,7 @@
 //! TPDU size (0xC0), the calling TSAP (0xC1) and the called TSAP (0xC2). Data
 //! carries one byte whose top bit says whether the segment ends the message.
 
-use transport::error::{Result, protocol_error};
+use transport::error::{Result, fitting, protocol_error};
 
 // The size code proposed by default is the declaration's, which a
 // Location's `tpdu_size_code` defaults to.
@@ -81,10 +81,6 @@ pub fn encode(tpdu: &Tpdu<'_>, out: &mut Vec<u8>) -> Result<()> {
 
 /// A CR or CC: its length indicator, then the header it counts, which is
 /// built first. Once a connection, so its own buffer.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a TryFromIntError says only that the length did not fit, which the message says"
-)]
 fn encode_connect(code: u8, connect: &Connect<'_>, out: &mut Vec<u8>) -> Result<()> {
     let mut header = vec![code];
     header.extend_from_slice(&connect.dst_ref.to_be_bytes());
@@ -94,14 +90,14 @@ fn encode_connect(code: u8, connect: &Connect<'_>, out: &mut Vec<u8>) -> Result<
         (PARAM_SRC_TSAP, connect.src_tsap),
         (PARAM_DST_TSAP, connect.dst_tsap),
     ] {
-        let length = u8::try_from(tsap.len())
-            .map_err(|_| protocol_error("a TSAP over the 255 bytes its parameter counts"))?;
+        let length: u8 = fitting(tsap.len(), "a TSAP over the 255 bytes its parameter counts")?;
         header.extend_from_slice(&[param, length]);
         header.extend_from_slice(tsap);
     }
-    let li = u8::try_from(header.len()).map_err(|_| {
-        protocol_error("a connect TPDU over the 255 bytes its length indicator counts")
-    })?;
+    let li: u8 = fitting(
+        header.len(),
+        "a connect TPDU over the 255 bytes its length indicator counts",
+    )?;
     out.push(li);
     out.extend_from_slice(&header);
     Ok(())

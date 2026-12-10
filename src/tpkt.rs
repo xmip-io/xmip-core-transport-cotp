@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 
-use transport::error::{Result, classify, protocol_error};
+use transport::error::{Result, classify, fitting, protocol_error};
 
 /// The only TPKT version there is.
 pub const VERSION: u8 = 3;
@@ -29,12 +29,7 @@ pub fn begin(frame: &mut Vec<u8>) {
 /// A TPDU that does not fit a sixteen-bit length, a frame without its
 /// header, or a peer that went away.
 pub fn send(writer: &mut impl Write, frame: &mut [u8]) -> Result<()> {
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a TryFromIntError says only that the length did not fit, which the message says"
-    )]
-    let length = u16::try_from(frame.len())
-        .map_err(|_| protocol_error("a TPDU over what a TPKT frame carries"))?;
+    let length: u16 = fitting(frame.len(), "a TPDU over what a TPKT frame carries")?;
     let Some([.., high, low]) = frame.first_chunk_mut::<HEADER_LEN>() else {
         return Err(protocol_error("a TPKT frame without its header"));
     };
