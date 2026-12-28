@@ -238,6 +238,12 @@ impl Transport for CotpTransport {
         )
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole(
+            "a data unit is put together from its TPDUs before it is handed over",
+        )
+    }
+
     /// Connect, deliver one message, disconnect.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let bytes: &[u8] = &outgoing.gather()?;
