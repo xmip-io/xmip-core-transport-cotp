@@ -12,6 +12,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 use codec::hex;
+use net::{MAX_BODY, ceiling};
 use transport::deadline::Within;
 use transport::error::{Result, protocol_error};
 use transport::pool::{Pooled, alive};
@@ -244,12 +245,20 @@ impl Connection {
     /// between messages.
     ///
     /// # Errors
-    /// A connection that breaks mid-message, or a TPDU that is not data.
+    /// A connection that breaks mid-message, a TPDU that is not data, or a
+    /// message over [`MAX_BODY`].
     pub fn next_data(&mut self) -> Result<Option<Vec<u8>>> {
+        self.data_within(MAX_BODY)
+    }
+
+    /// [`Connection::next_data`], under `most` bytes.
+    fn data_within(&mut self, most: usize) -> Result<Option<Vec<u8>>> {
         let mut message = Vec::new();
         loop {
             match self.read()? {
                 Some(Tpdu::Data { last, payload }) => {
+                    let gathered = message.len().saturating_add(payload.len());
+                    ceiling::within(gathered, most, "Xmip reads in one COTP message")?;
                     message.extend_from_slice(payload);
                     if last {
                         return Ok(Some(message));
@@ -343,6 +352,25 @@ mod tests {
         assert_eq!(connection.next_data().expect("empty"), Some(Vec::new()));
         assert_matches!(connection.next_data().expect("dr"), None);
         caller.join().expect("thread");
+    }
+
+    #[test]
+    fn a_message_that_never_ends_is_refused_at_the_ceiling() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address").to_string();
+        let caller = std::thread::spawn(move || {
+            Connection::connect(&address, &[1, 0], &[1, 2], 7, Some(secs(2)))
+                .and_then(|mut connection| connection.send_data(&[7; 3000]))
+        });
+        let mut connection = Connection::accept(&listener, 10, Some(secs(2))).expect("accept");
+        let refused = connection
+            .data_within(1000)
+            .expect_err("over the ceiling before its last segment");
+        assert!(refused.message.contains("over the 1000"), "{refused}");
+        assert!(!refused.retryable, "{refused}");
+        drop(connection);
+        // How the caller takes the closed connection is not what is tested.
+        drop(caller.join().expect("thread"));
     }
 
     #[test]
