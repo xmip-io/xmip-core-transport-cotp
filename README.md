@@ -14,7 +14,7 @@ Acceptance is at most once (`AT_MOST_ONCE`). COTP class 0 acknowledges no data T
 
 ## Security
 
-- **The wire.** In the clear, both ways. A Receive Location listens without the node's guard (open problem 196).
+- **The wire.** In the clear, both ways. A Receive Location takes its senders by their address where its `accept` names the mechanism `ip` with `transport = "claimed"`: a claim, never proven, which names no Party.
 - **What it presents.** Nothing. A Location naming a secret is refused as its node starts.
 - **Not spoken yet.** Nothing of its own: COTP's standard defines no protection, and the protocols above it bring theirs (open problem 278).
 
